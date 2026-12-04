@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #fafaf8;
+    color: #1c1917;
+  }
+}
+
+/* Efecto shimmer elegante para skeletons de imágenes */
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #f0efeb 25%, #e7e5e0 50%, #f0efeb 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.8s infinite linear;
+}
+
+/* Ocultar scrollbar manteniendo desplazamiento suave */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

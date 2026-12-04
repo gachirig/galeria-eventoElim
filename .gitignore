@@ -1,0 +1,20 @@
+# Dependencias y compilación
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Variables de entorno reales (NUNCA subir a Git)
+.env
+.env.local
+.env.production
+.env.development
+
+# Logs y editores
+npm-debug.log*
+yarn-debug.log*
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
