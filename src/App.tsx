@@ -32,6 +32,7 @@ export function App() {
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxItems, setLightboxItems] = useState<MediaItem[]>([]);
 
   // Carga configuración personalizada del evento (identidad, tema, textos, límites)
   const {
@@ -129,8 +130,9 @@ export function App() {
     }
   };
 
-  const handleSelectMedia = (selected: MediaItem) => {
-    const idx = gallery.items.findIndex((i) => i.driveFileId === selected.driveFileId);
+  const handleSelectMedia = (selected: MediaItem, visibleItems?: MediaItem[]) => {
+    const sourceList = visibleItems && visibleItems.length > 0 ? visibleItems : gallery.items;
+    const idx = sourceList.findIndex((i) => i.driveFileId === selected.driveFileId);
     if (idx >= 0) {
       if (window.history.state?.galleryModal !== 'lightbox') {
         window.history.pushState(
@@ -139,6 +141,7 @@ export function App() {
           window.location.pathname + window.location.search
         );
       }
+      setLightboxItems(sourceList);
       setLightboxIndex(idx);
     }
   };
