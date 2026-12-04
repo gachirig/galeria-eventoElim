@@ -35,9 +35,9 @@ export function MediaCard({ item, onSelect }: MediaCardProps) {
     <button
       type="button"
       onClick={() => onSelect(item)}
-      className="group relative block w-full overflow-hidden rounded-2xl bg-stone-100 text-left focus:outline-none focus:ring-2 focus:ring-ink focus:ring-offset-2 focus:ring-offset-canvas"
+      className="group relative block w-full overflow-hidden rounded-2xl bg-event-subtle text-left focus:outline-none focus:ring-2 focus:ring-ink focus:ring-offset-2"
     >
-      <div className="relative aspect-[4/5] w-full overflow-hidden bg-stone-100">
+      <div className="relative aspect-[4/5] w-full overflow-hidden bg-event-subtle">
         {!loaded && <div className="skeleton-shimmer absolute inset-0" />}
 
         {isLocalDemoVideo ? (

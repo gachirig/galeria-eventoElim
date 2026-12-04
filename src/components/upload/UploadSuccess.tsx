@@ -2,6 +2,7 @@ import { CheckCircle2, Images, Plus } from 'lucide-react';
 
 interface UploadSuccessProps {
   uploadedCount: number;
+  successMessage?: string;
   isPublicGalleryEnabled: boolean;
   onUploadMore: () => void;
   onViewGallery: () => void;
@@ -9,6 +10,7 @@ interface UploadSuccessProps {
 
 export function UploadSuccess({
   uploadedCount,
+  successMessage = 'Tus fotos ya están en el álbum',
   isPublicGalleryEnabled,
   onUploadMore,
   onViewGallery,
@@ -19,8 +21,8 @@ export function UploadSuccess({
         <CheckCircle2 className="h-8 w-8" strokeWidth={1.75} />
       </div>
 
-      <h3 className="mt-6 font-serif text-3xl font-medium text-ink">
-        Tus fotos ya están en el álbum
+      <h3 className="mt-6 font-event-display text-3xl font-medium text-ink">
+        {successMessage}
       </h3>
 
       <p className="mt-2 max-w-sm text-sm leading-relaxed text-ink-muted">
@@ -34,7 +36,7 @@ export function UploadSuccess({
           <button
             type="button"
             onClick={onViewGallery}
-            className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-6 py-3 text-sm font-medium text-canvas transition hover:bg-stone-800"
+            className="btn-event-primary inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-sm font-medium transition"
           >
             <Images className="h-4 w-4" />
             Ver la galería

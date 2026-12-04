@@ -10,6 +10,7 @@ interface GalleryGridProps {
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
+  uploadButtonText?: string;
   onRefresh: () => void;
   onLoadMore: () => void;
   onSelectMedia: (item: MediaItem) => void;
@@ -25,6 +26,7 @@ export function GalleryGrid({
   loading,
   loadingMore,
   error,
+  uploadButtonText = 'Subir fotos y videos',
   onRefresh,
   onLoadMore,
   onSelectMedia,
@@ -66,10 +68,7 @@ export function GalleryGrid({
     return (
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
         {Array.from({ length: 8 }).map((_, idx) => (
-          <div
-            key={idx}
-            className="skeleton-shimmer aspect-[4/5] w-full rounded-2xl"
-          />
+          <div key={idx} className="skeleton-shimmer aspect-[4/5] w-full rounded-2xl" />
         ))}
       </div>
     );
@@ -77,18 +76,18 @@ export function GalleryGrid({
 
   if (error && items.length === 0) {
     return (
-      <div className="mx-auto max-w-md rounded-3xl border border-stone-200 bg-white p-8 text-center shadow-sm">
+      <div className="mx-auto max-w-md rounded-3xl border border-event bg-event-surface p-8 text-center shadow-sm">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-red-700">
           <AlertCircle className="h-6 w-6" />
         </div>
-        <h3 className="mt-4 font-serif text-2xl font-medium text-ink">
+        <h3 className="mt-4 font-event-display text-2xl font-medium text-event-main">
           No pudimos cargar el álbum
         </h3>
-        <p className="mt-2 text-sm text-ink-muted">{error}</p>
+        <p className="mt-2 text-sm text-event-muted">{error}</p>
         <button
           type="button"
           onClick={onRefresh}
-          className="mt-6 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-canvas transition hover:bg-stone-800"
+          className="btn-event-primary mt-6 inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium transition"
         >
           <RefreshCw className="h-4 w-4" />
           Reintentar
@@ -99,23 +98,23 @@ export function GalleryGrid({
 
   if (items.length === 0) {
     return (
-      <div className="mx-auto max-w-md rounded-3xl border border-stone-200/80 bg-white px-6 py-14 text-center">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-stone-100 text-ink">
+      <div className="mx-auto max-w-md rounded-3xl border border-event bg-event-surface px-6 py-14 text-center">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-event-subtle text-event-main">
           <Camera className="h-6 w-6" strokeWidth={1.6} />
         </div>
-        <h3 className="mt-5 font-serif text-3xl font-medium text-ink">
+        <h3 className="mt-5 font-event-display text-3xl font-medium text-event-main">
           Sé el primero en compartir
         </h3>
-        <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+        <p className="mt-2 text-sm leading-relaxed text-event-muted">
           Aún no hay fotos ni videos en la galería. Sube tus primeros recuerdos en calidad original
           sin crear cuenta.
         </p>
         <button
           type="button"
           onClick={onOpenUpload}
-          className="mt-7 inline-flex items-center gap-2 rounded-full bg-ink px-6 py-3 text-sm font-medium text-canvas shadow-sm transition hover:bg-stone-800"
+          className="btn-event-primary mt-7 inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-medium shadow-sm transition"
         >
-          Subir fotos y videos
+          {uploadButtonText}
         </button>
       </div>
     );
@@ -125,7 +124,7 @@ export function GalleryGrid({
     <section aria-label="Galería de fotos y videos" className="space-y-6">
       {/* Barra de filtros y refresco */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-full border border-stone-200 bg-white p-1">
+        <div className="inline-flex rounded-full border border-event bg-event-surface p-1">
           {(
             [
               { key: 'all', label: `Todos (${total})` },
@@ -139,8 +138,8 @@ export function GalleryGrid({
               onClick={() => setFilter(tab.key)}
               className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition sm:px-4 ${
                 filter === tab.key
-                  ? 'bg-ink text-canvas shadow-sm'
-                  : 'text-ink-muted hover:text-ink'
+                  ? 'btn-event-primary shadow-sm'
+                  : 'text-event-muted hover:text-event-main'
               }`}
             >
               {tab.label}
@@ -152,7 +151,7 @@ export function GalleryGrid({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-ink-muted transition hover:border-stone-300 hover:text-ink disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-full border border-event bg-event-surface px-3.5 py-1.5 text-xs font-medium text-event-muted transition hover:text-event-main disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           Actualizar
@@ -173,9 +172,9 @@ export function GalleryGrid({
         </div>
       )}
 
-      {/* Cuadrícula responsive */}
+      {/* Cuadrícula editorial uniforme y simétrica (2 cols móvil, 3 tablet, 4 desktop) */}
       {filteredItems.length === 0 ? (
-        <div className="rounded-2xl border border-stone-200/80 bg-white py-12 text-center text-sm text-ink-muted">
+        <div className="rounded-2xl border border-event bg-event-surface py-12 text-center text-sm text-event-muted">
           No hay {filter === 'video' ? 'videos' : 'fotos'} en los elementos cargados hasta ahora.
         </div>
       ) : (
@@ -193,7 +192,7 @@ export function GalleryGrid({
             type="button"
             onClick={onLoadMore}
             disabled={loadingMore}
-            className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-6 py-2.5 text-sm font-medium text-ink transition hover:border-stone-400 hover:bg-stone-50 disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-full border border-event bg-event-surface px-6 py-2.5 text-sm font-medium text-event-main transition hover:opacity-85 disabled:opacity-60"
           >
             {loadingMore ? (
               <>

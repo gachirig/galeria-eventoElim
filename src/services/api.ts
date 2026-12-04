@@ -1,4 +1,5 @@
 import { APP_CONFIG } from '../config/env';
+import type { EventConfigResponse, SaveEventConfigPayload } from '../types/eventConfig';
 import type {
   AdminDeleteResponse,
   AdminListResponse,
@@ -14,8 +15,10 @@ import {
   mockAdminDelete,
   mockAdminList,
   mockAdminSync,
+  mockFetchEventConfig,
   mockFetchGalleryPage,
   mockFetchHealth,
+  mockSaveEventConfig,
   mockUploadFile,
 } from './mockApi';
 
@@ -125,25 +128,43 @@ async function getFromAppsScript<T extends RawApiResponse>(
 }
 
 /**
- * Sube el archivo binario directamente a la URL resumable de Google Drive
- * reportando el progreso real byte a byte.
+ * Sube el archivo binario (completo o reanudado desde startOffset con File.slice)
+ * directamente a la URL resumable de Google Drive reportando el progreso real byte a byte.
  */
 function putBinaryToDrive(
   uploadUrl: string,
   file: File,
   mimeType: string,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number, uploadedBytes: number) => void,
+  startOffset = 0,
+  onRegisterAbort?: (abortFn: () => void) => void
 ): Promise<{ id: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', uploadUrl, true);
     xhr.setRequestHeader('Content-Type', mimeType);
 
+    const safeOffset = Math.max(0, Math.min(startOffset, file.size));
+    const payload: Blob = safeOffset > 0 ? file.slice(safeOffset) : file;
+
+    if (safeOffset > 0 && file.size > 0) {
+      xhr.setRequestHeader('Content-Range', `bytes ${safeOffset}-${file.size - 1}/${file.size}`);
+    }
+
+    onRegisterAbort?.(() => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignorar si ya cerró
+      }
+    });
+
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
+      if (event.lengthComputable && file.size > 0) {
+        const totalUploaded = Math.min(file.size, safeOffset + event.loaded);
         // Reservamos el último 5% para registrar los metadatos en Google Sheets
-        const pct = Math.min(95, Math.round((event.loaded / event.total) * 95));
-        onProgress(pct);
+        const pct = Math.min(95, Math.round((totalUploaded / file.size) * 95));
+        onProgress(pct, totalUploaded);
       }
     };
 
@@ -159,6 +180,8 @@ function putBinaryToDrive(
           // continúa al error de parseo
         }
         reject(new ApiError('Google Drive no devolvió el ID del archivo subido.', 'DRIVE_PARSE'));
+      } else if (xhr.status === 404 || xhr.status === 410) {
+        reject(new ApiError('La sesión de subida expiró.', 'SESSION_EXPIRED'));
       } else {
         reject(
           new ApiError(
@@ -169,19 +192,25 @@ function putBinaryToDrive(
       }
     };
 
+    xhr.onabort = () => {
+      reject(new ApiError('Subida pausada.', 'UPLOAD_PAUSED'));
+    };
+
     xhr.onerror = () => {
-      reject(new ApiError('La conexión directa con Google Drive fue interrumpida.', 'DRIVE_PUT_NETWORK'));
+      reject(
+        new ApiError('La conexión directa con Google Drive fue interrumpida.', 'DRIVE_PUT_NETWORK')
+      );
     };
 
     xhr.ontimeout = () => {
       reject(new ApiError('Tiempo de espera agotado subiendo el archivo.', 'UPLOAD_TIMEOUT'));
     };
 
-    xhr.send(file);
+    xhr.send(payload);
   });
 }
 
-function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -189,8 +218,61 @@ function fileToBase64(file: File): Promise<string> {
       const commaIndex = result.indexOf(',');
       resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
     };
-    reader.onerror = () => reject(new ApiError('No se pudo leer el archivo local.', 'FILE_READ_ERROR'));
+    reader.onerror = () =>
+      reject(new ApiError('No se pudo leer el archivo local.', 'FILE_READ_ERROR'));
     reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Lee las dimensiones naturales (width/height) de una imagen o video en el navegador
+ * como respaldo para que la galería respete su orientación exacta desde el primer momento.
+ */
+export function readLocalMediaDimensions(
+  file: File
+): Promise<{ width?: number; height?: number }> {
+  return new Promise((resolve) => {
+    const mime = resolveMimeType(file);
+    const url = URL.createObjectURL(file);
+    let settled = false;
+
+    const finish = (dims: { width?: number; height?: number }) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(dims);
+    };
+
+    const timer = window.setTimeout(() => finish({}), 2500);
+
+    if (mime.startsWith('image/')) {
+      const img = new Image();
+      img.onload = () => {
+        window.clearTimeout(timer);
+        finish({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        finish({});
+      };
+      img.src = url;
+    } else if (mime.startsWith('video/')) {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        finish({ width: video.videoWidth || undefined, height: video.videoHeight || undefined });
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        finish({});
+      };
+      video.src = url;
+    } else {
+      window.clearTimeout(timer);
+      finish({});
+    }
   });
 }
 
@@ -201,6 +283,25 @@ function fileToBase64(file: File): Promise<string> {
 export async function fetchHealth(): Promise<HealthResponse> {
   if (APP_CONFIG.isDemoMode) return mockFetchHealth();
   return getFromAppsScript<HealthResponse>({ action: 'health' });
+}
+
+export async function fetchEventConfig(): Promise<EventConfigResponse> {
+  if (APP_CONFIG.isDemoMode) return mockFetchEventConfig();
+  return getFromAppsScript<EventConfigResponse>({ action: 'getEventConfig' });
+}
+
+export async function saveEventConfig(
+  adminCode: string,
+  payload: SaveEventConfigPayload
+): Promise<EventConfigResponse> {
+  if (APP_CONFIG.isDemoMode) return mockSaveEventConfig(adminCode, payload);
+  return postToAppsScript<EventConfigResponse & RawApiResponse>({
+    action: 'saveEventConfig',
+    adminCode,
+    config: payload.config,
+    uploadAccessCode: payload.uploadAccessCode || '',
+    logoUpload: payload.logoUpload || null,
+  });
 }
 
 export async function fetchGalleryPage(
@@ -223,74 +324,236 @@ interface UploadCompleteResponse extends RawApiResponse {
   item: MediaItem;
 }
 
+export type ResumableStatusResult =
+  | { state: 'complete'; driveFileId: string }
+  | { state: 'incomplete'; startOffset: number }
+  | { state: 'expired' };
+
 /**
- * Sube un archivo preservando nombre y calidad original:
- * 1. Intenta subida directa Resumable a Google Drive API v3 (ideal para fotos RAW/HEIC y videos HD/4K).
- * 2. Si el entorno de red bloquea el PUT directo y el archivo pesa <= 15 MB,
- *    usa automáticamente el modo de respaldo por Apps Script.
+ * Consulta a Google Drive cuántos bytes se han recibido para un sessionUri dado
+ * mediante un PUT vacío con `Content-Range: bytes *\/{fileSize}`.
  */
-export async function uploadMediaFile(
+export function queryResumableUploadStatus(
+  sessionUri: string,
+  fileSize: number
+): Promise<ResumableStatusResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', sessionUri, true);
+    xhr.setRequestHeader('Content-Range', `bytes */${fileSize}`);
+
+    xhr.onload = () => {
+      if (xhr.status === 200 || xhr.status === 201) {
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { id?: string };
+          if (parsed.id) {
+            resolve({ state: 'complete', driveFileId: parsed.id });
+            return;
+          }
+        } catch {
+          // continúa
+        }
+        resolve({ state: 'expired' });
+        return;
+      }
+
+      if (xhr.status === 308) {
+        const rangeHeader = xhr.getResponseHeader('Range') || '';
+        const match = rangeHeader.match(/bytes=0-(\d+)/i);
+        const startOffset = match ? Math.min(fileSize, Number.parseInt(match[1], 10) + 1) : 0;
+        resolve({ state: 'incomplete', startOffset });
+        return;
+      }
+
+      if (xhr.status === 404 || xhr.status === 410) {
+        resolve({ state: 'expired' });
+        return;
+      }
+
+      reject(
+        new ApiError(
+          `No se pudo verificar el estado de la subida (HTTP ${xhr.status}).`,
+          'RESUME_QUERY_ERROR'
+        )
+      );
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new ApiError(
+          'Sin conexión al consultar el progreso en Google Drive.',
+          'DRIVE_PUT_NETWORK'
+        )
+      );
+    };
+
+    xhr.send();
+  });
+}
+
+export async function initResumableUploadSession(
+  file: File,
+  metadata: UploadMetadata
+): Promise<{ uploadUrl: string; normalizedMimeType: string }> {
+  const mimeType = resolveMimeType(file);
+  const session = await postToAppsScript<InitUploadResponse>({
+    action: 'initUpload',
+    fileName: file.name,
+    mimeType,
+    fileSize: file.size,
+    guestName: metadata.guestName,
+    description: metadata.description,
+    eventCode: metadata.eventCode || '',
+    origin: window.location.origin,
+  });
+
+  return {
+    uploadUrl: session.uploadUrl,
+    normalizedMimeType: session.normalizedMimeType || mimeType,
+  };
+}
+
+export async function completeResumableUpload(
+  driveFileId: string,
+  metadata: UploadMetadata
+): Promise<MediaItem> {
+  const completed = await postToAppsScript<UploadCompleteResponse>({
+    action: 'completeUpload',
+    driveFileId,
+    guestName: metadata.guestName,
+    description: metadata.description,
+    eventCode: metadata.eventCode || '',
+    width: metadata.width || 0,
+    height: metadata.height || 0,
+  });
+  return completed.item;
+}
+
+export interface ResumableUploadOptions {
+  existingSessionUri?: string | null;
+  onSessionUri?: (sessionUri: string) => void;
+  onProgress: (percent: number, uploadedBytes: number) => void;
+  onRegisterAbort?: (abortFn: () => void) => void;
+  demoStartProgress?: number;
+}
+
+/**
+ * Ejecuta o reanuda la subida de un único archivo preservando nombre y calidad original:
+ * 1. Si ya existe un `existingSessionUri`, consulta con `PUT Content-Range: bytes *\/{size}`
+ *    cuántos bytes se recibieron y continúa con `file.slice(startOffset)`.
+ * 2. Si no existe sesión o expiró, solicita una nueva vía `initUpload` y la notifica para guardarla en localStorage.
+ * 3. Si el PUT directo falla por red y el archivo pesa <= 15 MB, usa el respaldo existente `uploadDirect`.
+ */
+export async function uploadMediaFileResumable(
   file: File,
   metadata: UploadMetadata,
-  onProgress: (percent: number) => void,
-  onStageChange?: (stage: 'uploading' | 'processing') => void
+  options: ResumableUploadOptions
 ): Promise<MediaItem> {
+  const dims =
+    metadata.width && metadata.height
+      ? { width: metadata.width, height: metadata.height }
+      : await readLocalMediaDimensions(file);
+  const enrichedMeta: UploadMetadata = { ...metadata, ...dims };
+
   if (APP_CONFIG.isDemoMode) {
-    onStageChange?.('uploading');
-    return mockUploadFile(file, metadata, onProgress);
+    const controller = new AbortController();
+    options.onRegisterAbort?.(() => controller.abort());
+    const fakeSession =
+      options.existingSessionUri || `demo://resumable/${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    options.onSessionUri?.(fakeSession);
+    return mockUploadFile(
+      file,
+      enrichedMeta,
+      (pct, bytes) => options.onProgress(pct, bytes ?? Math.round((file.size * pct) / 100)),
+      options.demoStartProgress || 5,
+      controller.signal
+    );
   }
 
   const mimeType = resolveMimeType(file);
-  onStageChange?.('uploading');
-  onProgress(2);
+  let sessionUri = options.existingSessionUri || null;
+  let normalizedMime = mimeType;
+  let startOffset = 0;
 
   try {
-    // Paso 1: Solicitar sesión resumable a Apps Script
-    const session = await postToAppsScript<InitUploadResponse>({
-      action: 'initUpload',
-      fileName: file.name,
-      mimeType,
-      fileSize: file.size,
-      guestName: metadata.guestName,
-      description: metadata.description,
-      eventCode: metadata.eventCode || '',
-      origin: window.location.origin,
-    });
+    // 1. Si ya hay sessionUri guardado, consultar progreso real en Google Drive
+    if (sessionUri) {
+      const status = await queryResumableUploadStatus(sessionUri, file.size);
+      if (status.state === 'complete') {
+        options.onProgress(97, file.size);
+        const item = await completeResumableUpload(status.driveFileId, enrichedMeta);
+        options.onProgress(100, file.size);
+        return item;
+      }
+      if (status.state === 'incomplete') {
+        startOffset = status.startOffset;
+        if (startOffset > 0 && file.size > 0) {
+          options.onProgress(Math.min(95, Math.round((startOffset / file.size) * 95)), startOffset);
+        }
+      } else {
+        // Sesión expirada -> crear una nueva
+        sessionUri = null;
+      }
+    }
 
-    onProgress(5);
+    // 2. Si no hay sesión activa, inicializar sesión resumable en Drive API v3
+    if (!sessionUri) {
+      const session = await initResumableUploadSession(file, enrichedMeta);
+      sessionUri = session.uploadUrl;
+      normalizedMime = session.normalizedMimeType;
+      options.onSessionUri?.(sessionUri);
+      options.onProgress(3, 0);
+    }
 
-    // Paso 2: Subir binario directamente a Google Drive con progreso real
-    const driveFile = await putBinaryToDrive(
-      session.uploadUrl,
-      file,
-      session.normalizedMimeType || mimeType,
-      onProgress
-    );
+    // 3. Transferir bytes (desde startOffset usando File.slice)
+    let driveFile: { id: string };
+    try {
+      driveFile = await putBinaryToDrive(
+        sessionUri,
+        file,
+        normalizedMime,
+        options.onProgress,
+        startOffset,
+        options.onRegisterAbort
+      );
+    } catch (putErr) {
+      // Si la sesión expiró justo antes del PUT, reintentar una vez con nueva sesión
+      if (putErr instanceof ApiError && putErr.code === 'SESSION_EXPIRED') {
+        const fresh = await initResumableUploadSession(file, enrichedMeta);
+        sessionUri = fresh.uploadUrl;
+        normalizedMime = fresh.normalizedMimeType;
+        options.onSessionUri?.(sessionUri);
+        driveFile = await putBinaryToDrive(
+          sessionUri,
+          file,
+          normalizedMime,
+          options.onProgress,
+          0,
+          options.onRegisterAbort
+        );
+      } else {
+        throw putErr;
+      }
+    }
 
-    // Paso 3: Registrar metadatos en Google Sheets y habilitar miniatura pública
-    onStageChange?.('processing');
-    onProgress(97);
-
-    const completed = await postToAppsScript<UploadCompleteResponse>({
-      action: 'completeUpload',
-      driveFileId: driveFile.id,
-      guestName: metadata.guestName,
-      description: metadata.description,
-      eventCode: metadata.eventCode || '',
-    });
-
-    onProgress(100);
-    return completed.item;
+    // 4. Registrar metadatos en Google Sheets y habilitar miniatura
+    options.onProgress(97, file.size);
+    const completedItem = await completeResumableUpload(driveFile.id, enrichedMeta);
+    options.onProgress(100, file.size);
+    return completedItem;
   } catch (err) {
-    // Fallback automático si hubo bloqueo de red/CORS en el PUT directo y el archivo es <= 15 MB
+    if (err instanceof ApiError && err.code === 'UPLOAD_PAUSED') {
+      throw err;
+    }
+
+    // Respaldo automático existente para archivos <= 15 MB ante bloqueo de red/CORS en PUT directo
     const isDirectPutNetworkError =
-      err instanceof ApiError && err.code === 'DRIVE_PUT_NETWORK';
+      err instanceof ApiError && err.code === 'DRIVE_PUT_NETWORK' && startOffset === 0;
 
     if (isDirectPutNetworkError && file.size <= APP_CONFIG.maxDirectFallbackBytes) {
-      onProgress(25);
+      options.onProgress(30, Math.round(file.size * 0.3));
       const base64Data = await fileToBase64(file);
-      onProgress(55);
-      onStageChange?.('processing');
+      options.onProgress(65, Math.round(file.size * 0.65));
 
       const fallbackRes = await postToAppsScript<UploadCompleteResponse>({
         action: 'uploadDirect',
@@ -298,12 +561,14 @@ export async function uploadMediaFile(
         mimeType,
         fileSize: file.size,
         base64Data,
-        guestName: metadata.guestName,
-        description: metadata.description,
-        eventCode: metadata.eventCode || '',
+        guestName: enrichedMeta.guestName,
+        description: enrichedMeta.description,
+        eventCode: enrichedMeta.eventCode || '',
+        width: enrichedMeta.width || 0,
+        height: enrichedMeta.height || 0,
       });
 
-      onProgress(100);
+      options.onProgress(100, file.size);
       return fallbackRes.item;
     }
 
@@ -311,8 +576,21 @@ export async function uploadMediaFile(
   }
 }
 
+/**
+ * Wrapper de compatibilidad con la firma anterior de uploadMediaFile.
+ */
+export async function uploadMediaFile(
+  file: File,
+  metadata: UploadMetadata,
+  onProgress: (percent: number) => void
+): Promise<MediaItem> {
+  return uploadMediaFileResumable(file, metadata, {
+    onProgress: (percent) => onProgress(percent),
+  });
+}
+
 /* ============================================================================
- * API DEL PANEL DE ADMINISTRACIÓN
+ * API DEL PANEL DE ADMINISTRACIÓN (sin cambios en autenticación existente)
  * ============================================================================ */
 
 export async function verifyAdminCode(adminCode: string): Promise<void> {

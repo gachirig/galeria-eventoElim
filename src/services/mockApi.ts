@@ -1,3 +1,11 @@
+import {
+  DEFAULT_EVENT_CONFIG,
+  isSafeLogoUrl,
+  mergeWithDefaults,
+  type EventConfig,
+  type EventConfigResponse,
+  type SaveEventConfigPayload,
+} from '../types/eventConfig';
 import type {
   AdminDeleteResponse,
   AdminListResponse,
@@ -6,6 +14,7 @@ import type {
   GalleryListResponse,
   HealthResponse,
   MediaItem,
+  MediaOrientation,
   UploadMetadata,
 } from '../types/media';
 import { resolveMimeType } from '../utils/validation';
@@ -16,12 +25,13 @@ import { resolveMimeType } from '../utils/validation';
  * Código de administración en modo demo: "demo1234"
  */
 export const DEMO_ADMIN_CODE = 'demo1234';
+const DEMO_EVENT_CONFIG_KEY = 'event_gallery_demo_config_v1';
 
 let demoStore: MediaItem[] = [
   {
     id: 'demo-1',
     driveFileId: 'demo-drive-1',
-    fileName: 'IMG_2041_Ceremonia.jpg',
+    fileName: 'IMG_2041_Ceremonia_Panoramica.jpg',
     mimeType: 'image/jpeg',
     mediaType: 'image',
     size: 4_250_000,
@@ -29,18 +39,21 @@ let demoStore: MediaItem[] = [
     guestName: 'Camila Mendoza',
     description: '¡Qué momento tan hermoso en la entrada!',
     thumbnailUrl:
-      'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=800&q=80',
+      'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1200&q=80',
     fullImageUrl:
       'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1800&q=90',
     previewUrl: '',
     downloadUrl:
       'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1800&q=90',
     webViewLink: '#',
+    width: 1600,
+    height: 1067,
+    orientation: 'landscape',
   },
   {
     id: 'demo-2',
     driveFileId: 'demo-drive-2',
-    fileName: 'IMG_2088_MesaPrincipal.jpg',
+    fileName: 'IMG_2088_RetratoVertical.jpg',
     mimeType: 'image/jpeg',
     mediaType: 'image',
     size: 3_680_000,
@@ -48,13 +61,16 @@ let demoStore: MediaItem[] = [
     guestName: 'Andrés Salgado',
     description: 'Los detalles florales quedaron increíbles.',
     thumbnailUrl:
-      'https://images.unsplash.com/photo-1511795409834-ef04bbd61622?auto=format&fit=crop&w=800&q=80',
+      'https://images.unsplash.com/photo-1522673607200-164d1b6ce486?auto=format&fit=crop&w=800&q=80',
     fullImageUrl:
-      'https://images.unsplash.com/photo-1511795409834-ef04bbd61622?auto=format&fit=crop&w=1800&q=90',
+      'https://images.unsplash.com/photo-1522673607200-164d1b6ce486?auto=format&fit=crop&w=1400&q=90',
     previewUrl: '',
     downloadUrl:
-      'https://images.unsplash.com/photo-1511795409834-ef04bbd61622?auto=format&fit=crop&w=1800&q=90',
+      'https://images.unsplash.com/photo-1522673607200-164d1b6ce486?auto=format&fit=crop&w=1400&q=90',
     webViewLink: '#',
+    width: 900,
+    height: 1350,
+    orientation: 'portrait',
   },
   {
     id: 'demo-3',
@@ -67,13 +83,16 @@ let demoStore: MediaItem[] = [
     guestName: 'Sofía Herrera',
     description: '¡Salud por muchos años de alegría!',
     thumbnailUrl:
-      'https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=800&q=80',
+      'https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=1200&q=80',
     fullImageUrl:
       'https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=1800&q=90',
     previewUrl: '',
     downloadUrl:
       'https://images.unsplash.com/photo-1519225421980-715cb0215aed?auto=format&fit=crop&w=1800&q=90',
     webViewLink: '#',
+    width: 1500,
+    height: 1000,
+    orientation: 'landscape',
   },
 ];
 
@@ -102,17 +121,76 @@ function computeDemoStats(items: MediaItem[]): AdminStats {
   };
 }
 
+function detectOrientation(width?: number, height?: number): MediaOrientation | undefined {
+  if (!width || !height) return undefined;
+  const ratio = width / height;
+  if (ratio > 1.15) return 'landscape';
+  if (ratio < 0.88) return 'portrait';
+  return 'square';
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function readStoredDemoConfig(): EventConfig {
+  try {
+    const raw = localStorage.getItem(DEMO_EVENT_CONFIG_KEY);
+    if (!raw) return { ...DEFAULT_EVENT_CONFIG };
+    return mergeWithDefaults(JSON.parse(raw) as Partial<EventConfig>);
+  } catch {
+    return { ...DEFAULT_EVENT_CONFIG };
+  }
+}
+
 export async function mockFetchHealth(): Promise<HealthResponse> {
-  await wait(150);
+  await wait(120);
+  const cfg = readStoredDemoConfig();
   return {
     ok: true,
     status: 'demo',
-    publicGallery: true,
-    requireEventCode: false,
+    publicGallery: cfg.publicGallery,
+    requireEventCode: cfg.requireEventCode,
+    limits: { maxImageMb: 30, maxVideoMb: 300 },
+  };
+}
+
+export async function mockFetchEventConfig(): Promise<EventConfigResponse> {
+  await wait(120);
+  return {
+    ok: true,
+    config: readStoredDemoConfig(),
+    limits: { maxImageMb: 30, maxVideoMb: 300 },
+  };
+}
+
+export async function mockSaveEventConfig(
+  adminCode: string,
+  payload: SaveEventConfigPayload
+): Promise<EventConfigResponse> {
+  await mockAdminAuth(adminCode);
+  let logoUrl = payload.config.logoUrl;
+  if (payload.logoUpload?.base64Data) {
+    logoUrl = `data:${payload.logoUpload.mimeType};base64,${payload.logoUpload.base64Data}`;
+  } else if (logoUrl && !isSafeLogoUrl(logoUrl) && !logoUrl.startsWith('data:image/')) {
+    throw new Error('La URL del logo debe comenzar por https://');
+  }
+
+  const next: EventConfig = {
+    ...payload.config,
+    logoUrl,
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    localStorage.setItem(DEMO_EVENT_CONFIG_KEY, JSON.stringify(next));
+  } catch {
+    // Ignorar cuota de localStorage en modo demo
+  }
+
+  return {
+    ok: true,
+    config: next,
     limits: { maxImageMb: 30, maxVideoMb: 300 },
   };
 }
@@ -121,7 +199,7 @@ export async function mockFetchGalleryPage(
   page: number,
   limit: number
 ): Promise<GalleryListResponse> {
-  await wait(250);
+  await wait(200);
   const start = (page - 1) * limit;
   const items = demoStore.slice(start, start + limit);
   return {
@@ -137,11 +215,21 @@ export async function mockFetchGalleryPage(
 export async function mockUploadFile(
   file: File,
   metadata: UploadMetadata,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number, uploadedBytes?: number) => void,
+  startProgress = 0,
+  signal?: AbortSignal
 ): Promise<MediaItem> {
-  for (let p = 10; p <= 95; p += 17) {
-    onProgress(p);
-    await wait(110);
+  const startPct = Math.max(5, Math.min(90, startProgress));
+  for (let p = startPct; p <= 95; p += 15) {
+    if (signal?.aborted) {
+      throw new DOMException('Subida pausada por el usuario', 'AbortError');
+    }
+    onProgress(p, Math.round((file.size * p) / 100));
+    await wait(140);
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Subida pausada por el usuario', 'AbortError');
   }
 
   const mimeType = resolveMimeType(file);
@@ -164,15 +252,18 @@ export async function mockUploadFile(
     previewUrl: objectUrl,
     downloadUrl: objectUrl,
     webViewLink: objectUrl,
+    width: metadata.width,
+    height: metadata.height,
+    orientation: detectOrientation(metadata.width, metadata.height),
   };
 
   demoStore = [newItem, ...demoStore];
-  onProgress(100);
+  onProgress(100, file.size);
   return newItem;
 }
 
 export async function mockAdminAuth(adminCode: string): Promise<void> {
-  await wait(200);
+  await wait(180);
   if (adminCode.trim() !== DEMO_ADMIN_CODE) {
     throw new Error(`Código incorrecto. En modo demo usa: ${DEMO_ADMIN_CODE}`);
   }

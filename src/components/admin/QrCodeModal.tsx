@@ -6,9 +6,11 @@ import { APP_CONFIG } from '../../config/env';
 interface QrCodeModalProps {
   open: boolean;
   onClose: () => void;
+  eventTitle?: string;
 }
 
-export function QrCodeModal({ open, onClose }: QrCodeModalProps) {
+export function QrCodeModal({ open, onClose, eventTitle }: QrCodeModalProps) {
+  const displayTitle = eventTitle?.trim() || APP_CONFIG.eventTitle;
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
@@ -75,7 +77,7 @@ export function QrCodeModal({ open, onClose }: QrCodeModalProps) {
 
         <div className="mx-auto mt-5 flex aspect-square w-56 items-center justify-center overflow-hidden rounded-2xl border border-stone-200 bg-white p-3">
           {qrDataUrl ? (
-            <img src={qrDataUrl} alt={`Código QR para ${APP_CONFIG.eventTitle}`} className="h-full w-full" />
+            <img src={qrDataUrl} alt={`Código QR para ${displayTitle}`} className="h-full w-full" />
           ) : (
             <div className="skeleton-shimmer h-full w-full rounded-xl" />
           )}
@@ -98,7 +100,7 @@ export function QrCodeModal({ open, onClose }: QrCodeModalProps) {
           {qrDataUrl && (
             <a
               href={qrDataUrl}
-              download={`QR-${APP_CONFIG.eventTitle.replace(/\s+/g, '-')}.png`}
+              download={`QR-${displayTitle.replace(/\s+/g, '-')}.png`}
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-ink px-4 py-2.5 text-xs font-medium text-canvas transition hover:bg-stone-800"
             >
               <Download className="h-3.5 w-3.5" />

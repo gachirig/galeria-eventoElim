@@ -33,6 +33,7 @@
  */
 
 const SHEET_NAME = 'MediaMetadata';
+const EVENT_CONFIG_SHEET_NAME = 'EventConfig';
 const SHEET_HEADERS = [
   'id',
   'driveFileId',
@@ -44,6 +45,8 @@ const SHEET_HEADERS = [
   'guestName',
   'description',
   'webViewLink',
+  'width',
+  'height',
 ];
 
 const ALLOWED_MIME_PREFIXES = ['image/', 'video/'];
@@ -96,6 +99,10 @@ function doGet(e) {
           maxVideoMb: cfg.maxVideoMb,
         },
       });
+    }
+
+    if (action === 'getEventConfig') {
+      return jsonResponse_(handleGetEventConfig_());
     }
 
     if (action === 'list') {
@@ -164,6 +171,10 @@ function doPost(e) {
         return jsonResponse_(handleCompleteUpload_(payload));
       case 'uploadDirect':
         return jsonResponse_(handleUploadDirect_(payload));
+      case 'getEventConfig':
+        return jsonResponse_(handleGetEventConfig_());
+      case 'saveEventConfig':
+        return jsonResponse_(handleSaveEventConfig_(payload));
       case 'adminAuth':
         return jsonResponse_(handleAdminAuth_(payload));
       case 'adminList':
@@ -276,7 +287,7 @@ function handleCompleteUpload_(payload) {
   const driveFile = driveApiRequest_(
     'https://www.googleapis.com/drive/v3/files/' +
       encodeURIComponent(driveFileId) +
-      '?fields=id,name,mimeType,size,parents,createdTime,webViewLink,trashed',
+      '?fields=id,name,mimeType,size,parents,createdTime,webViewLink,trashed,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height)',
     'get'
   );
 
@@ -317,6 +328,7 @@ function handleCompleteUpload_(payload) {
 
   const guestName = sanitizeText_(payload.guestName, MAX_GUEST_NAME_LEN);
   const description = sanitizeText_(payload.description, MAX_DESCRIPTION_LEN);
+  const dims = extractMediaDimensions_(driveFile, payload.width, payload.height);
 
   const item = buildMediaItem_({
     id: Utilities.getUuid(),
@@ -329,6 +341,8 @@ function handleCompleteUpload_(payload) {
     guestName: guestName,
     description: description,
     webViewLink: driveFile.webViewLink || 'https://drive.google.com/file/d/' + driveFile.id + '/view',
+    width: dims.width,
+    height: dims.height,
   });
 
   appendMetadataRow_(cfg, item);
@@ -387,6 +401,8 @@ function handleUploadDirect_(payload) {
     grantPublicReadPermission_(driveFileId);
   }
 
+  const dims = extractMediaDimensions_(null, payload.width, payload.height);
+
   const item = buildMediaItem_({
     id: Utilities.getUuid(),
     driveFileId: driveFileId,
@@ -398,6 +414,8 @@ function handleUploadDirect_(payload) {
     guestName: validated.guestName,
     description: validated.description,
     webViewLink: createdFile.getUrl(),
+    width: dims.width,
+    height: dims.height,
   });
 
   appendMetadataRow_(cfg, item);
@@ -561,6 +579,7 @@ function handleAdminSync_(payload) {
         }
       }
 
+      const dims = extractMediaDimensions_(file, 0, 0);
       rowsToAdd.push([
         Utilities.getUuid(),
         file.id,
@@ -572,6 +591,8 @@ function handleAdminSync_(payload) {
         '',
         '',
         file.webViewLink || 'https://drive.google.com/file/d/' + file.id + '/view',
+        dims.width || '',
+        dims.height || '',
       ]);
     });
 
@@ -598,7 +619,7 @@ function handleAdminSync_(payload) {
  * CAPA DE METADATOS (GOOGLE SHEETS PRIVADO EN TU DRIVE)
  * ============================================================================ */
 
-function getOrCreateMetadataSheet_(cfg) {
+function getOrCreateSpreadsheet_(cfg) {
   const props = PropertiesService.getScriptProperties();
   let spreadsheet = null;
 
@@ -615,6 +636,12 @@ function getOrCreateMetadataSheet_(cfg) {
     props.setProperty('METADATA_SHEET_ID', spreadsheet.getId());
   }
 
+  return spreadsheet;
+}
+
+function getOrCreateMetadataSheet_(cfg) {
+  const spreadsheet = getOrCreateSpreadsheet_(cfg);
+
   let sheet = spreadsheet.getSheetByName(SHEET_NAME);
   if (!sheet) {
     sheet = spreadsheet.getSheets()[0];
@@ -624,6 +651,9 @@ function getOrCreateMetadataSheet_(cfg) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, SHEET_HEADERS.length).setValues([SHEET_HEADERS]);
     sheet.setFrozenRows(1);
+  } else if (sheet.getLastColumn() < SHEET_HEADERS.length) {
+    // Migración no destructiva: añade columnas width/height a hojas existentes
+    sheet.getRange(1, 1, 1, SHEET_HEADERS.length).setValues([SHEET_HEADERS]);
   }
 
   return sheet;
@@ -646,6 +676,8 @@ function appendMetadataRow_(cfg, item) {
       escapeSheetFormula_(item.guestName),
       escapeSheetFormula_(item.description),
       item.webViewLink,
+      item.width || '',
+      item.height || '',
     ];
     const range = sheet.getRange(nextRow, 1, 1, SHEET_HEADERS.length);
     range.setValues([rowValues]);
@@ -659,7 +691,8 @@ function readAllMediaItems_(cfg) {
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return [];
 
-  const values = sheet.getRange(2, 1, lastRow - 1, SHEET_HEADERS.length).getValues();
+  const colsToRead = Math.max(10, Math.min(sheet.getLastColumn(), SHEET_HEADERS.length));
+  const values = sheet.getRange(2, 1, lastRow - 1, colsToRead).getValues();
   const items = [];
 
   for (let i = 0; i < values.length; i++) {
@@ -675,6 +708,8 @@ function readAllMediaItems_(cfg) {
 
     const mimeType = String(row[3] || 'application/octet-stream');
     const mediaType = row[4] === 'video' || mimeType.indexOf('video/') === 0 ? 'video' : 'image';
+    const width = Number(row[10] || 0) || undefined;
+    const height = Number(row[11] || 0) || undefined;
 
     items.push(
       buildMediaItem_({
@@ -689,6 +724,8 @@ function readAllMediaItems_(cfg) {
         description: unescapeSheetFormula_(String(row[8] || '')),
         webViewLink:
           String(row[9] || '') || 'https://drive.google.com/file/d/' + driveFileId + '/view',
+        width: width,
+        height: height,
       })
     );
   }
@@ -703,6 +740,16 @@ function readAllMediaItems_(cfg) {
 
 function buildMediaItem_(raw) {
   const fileId = raw.driveFileId;
+  const width = Number(raw.width || 0) || undefined;
+  const height = Number(raw.height || 0) || undefined;
+  let orientation = undefined;
+  if (width && height) {
+    const ratio = width / height;
+    if (ratio > 1.15) orientation = 'landscape';
+    else if (ratio < 0.88) orientation = 'portrait';
+    else orientation = 'square';
+  }
+
   return {
     id: raw.id,
     driveFileId: fileId,
@@ -718,6 +765,9 @@ function buildMediaItem_(raw) {
     previewUrl: 'https://drive.google.com/file/d/' + encodeURIComponent(fileId) + '/preview',
     downloadUrl: 'https://drive.google.com/uc?export=download&id=' + encodeURIComponent(fileId),
     webViewLink: raw.webViewLink,
+    width: width,
+    height: height,
+    orientation: orientation,
   };
 }
 
@@ -855,7 +905,7 @@ function listAllDriveFolderFiles_(folderId) {
       "' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'";
     let url =
       'https://www.googleapis.com/drive/v3/files?pageSize=200' +
-      '&fields=nextPageToken,files(id,name,mimeType,size,createdTime,webViewLink)' +
+      '&fields=nextPageToken,files(id,name,mimeType,size,createdTime,webViewLink,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height))' +
       '&q=' +
       encodeURIComponent(query);
 
@@ -1130,3 +1180,254 @@ function jsonResponse_(obj) {
     ContentService.MimeType.JSON
   );
 }
+
+/* ============================================================================
+ * PERSONALIZACIÓN DEL EVENTO (getEventConfig / saveEventConfig)
+ * Guardada en la pestaña "EventConfig" del Google Sheet privado del dueño.
+ * ============================================================================ */
+
+const ALLOWED_THEMES = ['minimal-light', 'elegant-dark', 'warm', 'corporate'];
+const ALLOWED_FONTS = ['editorial', 'modern', 'classic'];
+const ALLOWED_LOGO_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB máximo para el logo del club/evento
+
+function getOrCreateEventConfigSheet_(cfg) {
+  const spreadsheet = getOrCreateSpreadsheet_(cfg);
+  let sheet = spreadsheet.getSheetByName(EVENT_CONFIG_SHEET_NAME);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(EVENT_CONFIG_SHEET_NAME);
+    sheet.getRange(1, 1, 1, 2).setValues([['key', 'value']]);
+    sheet.setFrozenRows(1);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, 2).setValues([['key', 'value']]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readRawEventConfig_(cfg) {
+  const sheet = getOrCreateEventConfigSheet_(cfg);
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return {};
+
+  const rows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+  const data = {};
+  for (let i = 0; i < rows.length; i++) {
+    const key = String(rows[i][0] || '').trim();
+    if (!key) continue;
+    data[key] = unescapeSheetFormula_(String(rows[i][1] || ''));
+  }
+  return data;
+}
+
+function handleGetEventConfig_() {
+  const cfg = getConfig_();
+  const raw = readRawEventConfig_(cfg);
+
+  const publicGallery =
+    raw.publicGallery !== undefined && raw.publicGallery !== ''
+      ? raw.publicGallery !== 'false'
+      : cfg.publicGallery;
+
+  const requireEventCode = Boolean(cfg.uploadAccessCode);
+
+  const config = {
+    clubName: raw.clubName || '',
+    logoUrl: isSafeLogoUrl_(raw.logoUrl) ? raw.logoUrl : '',
+    eventTitle: raw.eventTitle || '',
+    eventSubtitle: raw.eventSubtitle || '',
+    eventDate: raw.eventDate || '',
+    welcomeText: raw.welcomeText || '',
+    theme: ALLOWED_THEMES.indexOf(raw.theme) >= 0 ? raw.theme : 'minimal-light',
+    primaryColor: isValidHexColor_(raw.primaryColor) ? raw.primaryColor : '#1C1917',
+    accentColor: isValidHexColor_(raw.accentColor) ? raw.accentColor : '#92400E',
+    backgroundColor: isValidHexColor_(raw.backgroundColor) ? raw.backgroundColor : '#FAFAF8',
+    fontFamily: ALLOWED_FONTS.indexOf(raw.fontFamily) >= 0 ? raw.fontFamily : 'editorial',
+    publicGallery: publicGallery,
+    requireEventCode: requireEventCode,
+    successMessage: raw.successMessage || '',
+    guestNamePlaceholder: raw.guestNamePlaceholder || '',
+    uploadButtonText: raw.uploadButtonText || '',
+    updatedAt: raw.updatedAt || '',
+  };
+
+  return {
+    ok: true,
+    config: config,
+    limits: {
+      maxImageMb: cfg.maxImageMb,
+      maxVideoMb: cfg.maxVideoMb,
+    },
+  };
+}
+
+function handleSaveEventConfig_(payload) {
+  const cfg = getConfig_();
+  // Validación obligatoria con el sistema de autenticación de admin existente
+  assertAdminCode_(cfg, payload.adminCode);
+
+  const incoming = payload.config || {};
+  const props = PropertiesService.getScriptProperties();
+
+  // 1. Validar tema, tipografía y colores HEX
+  const theme = String(incoming.theme || 'minimal-light').trim();
+  if (ALLOWED_THEMES.indexOf(theme) === -1) {
+    throw createAppError_('Tema seleccionado no válido.', 'INVALID_THEME');
+  }
+
+  const fontFamily = String(incoming.fontFamily || 'editorial').trim();
+  if (ALLOWED_FONTS.indexOf(fontFamily) === -1) {
+    throw createAppError_('Tipografía seleccionada no válida.', 'INVALID_FONT');
+  }
+
+  const primaryColor = validateHexOrThrow_(incoming.primaryColor, 'color primario');
+  const accentColor = validateHexOrThrow_(incoming.accentColor, 'color de acento');
+  const backgroundColor = validateHexOrThrow_(incoming.backgroundColor, 'color de fondo');
+
+  // 2. Validar URL de logo o procesar subida directa de imagen de logo a Drive
+  let logoUrl = String(incoming.logoUrl || '').trim();
+  if (payload.logoUpload && payload.logoUpload.base64Data) {
+    logoUrl = saveEventLogoToDrive_(payload.logoUpload);
+  } else if (logoUrl && !isSafeLogoUrl_(logoUrl)) {
+    throw createAppError_(
+      'La URL del logo debe comenzar por https:// y ser una dirección válida.',
+      'INVALID_LOGO_URL'
+    );
+  }
+
+  // 3. Sincronizar PUBLIC_GALLERY y UPLOAD_ACCESS_CODE en Propiedades del Script
+  const publicGallery = incoming.publicGallery !== false;
+  props.setProperty('PUBLIC_GALLERY', publicGallery ? 'true' : 'false');
+
+  const requireEventCode = Boolean(incoming.requireEventCode);
+  if (!requireEventCode) {
+    props.deleteProperty('UPLOAD_ACCESS_CODE');
+  } else {
+    const newAccessCode = sanitizeText_(payload.uploadAccessCode || '', 64);
+    if (newAccessCode) {
+      props.setProperty('UPLOAD_ACCESS_CODE', newAccessCode);
+    } else if (!cfg.uploadAccessCode) {
+      throw createAppError_(
+        'Debes indicar un código de acceso para invitados al activar esta opción.',
+        'MISSING_EVENT_CODE'
+      );
+    }
+  }
+
+  // 4. Guardar configuración sanitizada en la hoja EventConfig bajo LockService
+  const sanitizedEntries = [
+    ['clubName', sanitizeText_(incoming.clubName, 100)],
+    ['logoUrl', logoUrl],
+    ['eventTitle', sanitizeText_(incoming.eventTitle, 120)],
+    ['eventSubtitle', sanitizeText_(incoming.eventSubtitle, 240)],
+    ['eventDate', sanitizeText_(incoming.eventDate, 80)],
+    ['welcomeText', sanitizeText_(incoming.welcomeText, 500)],
+    ['theme', theme],
+    ['primaryColor', primaryColor],
+    ['accentColor', accentColor],
+    ['backgroundColor', backgroundColor],
+    ['fontFamily', fontFamily],
+    ['publicGallery', publicGallery ? 'true' : 'false'],
+    ['successMessage', sanitizeText_(incoming.successMessage, 160)],
+    ['guestNamePlaceholder', sanitizeText_(incoming.guestNamePlaceholder, 100)],
+    ['uploadButtonText', sanitizeText_(incoming.uploadButtonText, 60)],
+    ['updatedAt', new Date().toISOString()],
+  ];
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const sheet = getOrCreateEventConfigSheet_(cfg);
+    sheet.clearContents();
+    const rows = [['key', 'value']].concat(
+      sanitizedEntries.map(function (entry) {
+        return [entry[0], escapeSheetFormula_(entry[1])];
+      })
+    );
+    sheet.getRange(1, 1, rows.length, 2).setValues(rows);
+    sheet.setFrozenRows(1);
+  } finally {
+    lock.releaseLock();
+  }
+
+  return handleGetEventConfig_();
+}
+
+function saveEventLogoToDrive_(logoUpload) {
+  const mimeType = String(logoUpload.mimeType || '').trim().toLowerCase();
+  if (ALLOWED_LOGO_MIMES.indexOf(mimeType) === -1) {
+    throw createAppError_(
+      'El logo debe ser una imagen PNG, JPG, WEBP o GIF (no se permite SVG por seguridad).',
+      'INVALID_LOGO_TYPE'
+    );
+  }
+
+  const bytes = Utilities.base64Decode(String(logoUpload.base64Data || ''));
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_LOGO_BYTES) {
+    throw createAppError_(
+      'El archivo de logo debe pesar menos de 2 MB.',
+      'LOGO_TOO_LARGE'
+    );
+  }
+
+  const safeName = 'EventGallery_Logo_' + Date.now() + '.' + (mimeType.split('/')[1] || 'png');
+  const blob = Utilities.newBlob(bytes, mimeType, safeName);
+  // Se guarda en el root privado (fuera de la carpeta de fotos del evento)
+  const file = DriveApp.createFile(blob);
+  const fileId = file.getId();
+  grantPublicReadPermission_(fileId);
+  return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=w400';
+}
+
+function isValidHexColor_(value) {
+  return /^#[0-9A-Fa-f]{6}$/.test(String(value || '').trim());
+}
+
+function validateHexOrThrow_(value, label) {
+  const trimmed = String(value || '').trim();
+  if (!isValidHexColor_(trimmed)) {
+    throw createAppError_(
+      'Formato de ' + label + ' inválido. Usa hexadecimal #RRGGBB.',
+      'INVALID_COLOR'
+    );
+  }
+  return trimmed.toUpperCase();
+}
+
+function isSafeLogoUrl_(value) {
+  const str = String(value || '').trim();
+  if (!str) return false;
+  if (str.length > 1000) return false;
+  return /^https:\/\/[^\s"'<>]+$/i.test(str);
+}
+
+function extractMediaDimensions_(driveFile, fallbackWidth, fallbackHeight) {
+  let width = 0;
+  let height = 0;
+
+  if (driveFile && driveFile.imageMediaMetadata) {
+    const meta = driveFile.imageMediaMetadata;
+    width = Number(meta.width || 0);
+    height = Number(meta.height || 0);
+    const rotation = Number(meta.rotation || 0);
+    if (rotation === 90 || rotation === 270) {
+      const tmp = width;
+      width = height;
+      height = tmp;
+    }
+  } else if (driveFile && driveFile.videoMediaMetadata) {
+    width = Number(driveFile.videoMediaMetadata.width || 0);
+    height = Number(driveFile.videoMediaMetadata.height || 0);
+  }
+
+  if ((!width || !height) && Number(fallbackWidth) > 0 && Number(fallbackHeight) > 0) {
+    width = Math.round(Number(fallbackWidth));
+    height = Math.round(Number(fallbackHeight));
+  }
+
+  return {
+    width: width > 0 ? width : 0,
+    height: height > 0 ? height : 0,
+  };
+}
+

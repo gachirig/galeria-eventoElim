@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Camera, CloudUpload, Lock, Sparkles } from 'lucide-react';
+import { Camera, CloudUpload, Loader2, Lock, Sparkles } from 'lucide-react';
 import { AdminLogin } from './components/admin/AdminLogin';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { GalleryGrid } from './components/gallery/GalleryGrid';
@@ -7,9 +7,9 @@ import { Lightbox } from './components/gallery/Lightbox';
 import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { UploadDrawer } from './components/upload/UploadDrawer';
-import { APP_CONFIG } from './config/env';
+import { useEventConfig } from './hooks/useEventConfig';
 import { useGallery } from './hooks/useGallery';
-import { fetchHealth } from './services/api';
+import { useUploader } from './hooks/useUploader';
 import type { MediaItem } from './types/media';
 
 const ADMIN_SESSION_KEY = 'event_gallery_admin_code';
@@ -33,51 +33,63 @@ export function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
-  // Configuración sincronizada dinámicamente con el backend (con fallback al .env)
-  const [publicGalleryEnabled, setPublicGalleryEnabled] = useState<boolean>(
-    APP_CONFIG.enablePublicGallery
-  );
-  const [requireEventCode, setRequireEventCode] = useState<boolean>(
-    APP_CONFIG.requireEventCode
-  );
-  const [limits, setLimits] = useState({
-    maxImageMb: APP_CONFIG.maxImageMb,
-    maxVideoMb: APP_CONFIG.maxVideoMb,
-  });
+  // Carga configuración personalizada del evento (identidad, tema, textos, límites)
+  const {
+    config: eventConfig,
+    limits,
+    saving: savingConfig,
+    updateEventConfig,
+  } = useEventConfig();
 
-  const gallery = useGallery(!isAdminView && publicGalleryEnabled);
+  const gallery = useGallery(!isAdminView && eventConfig.publicGallery);
 
-  useEffect(() => {
-    document.title = APP_CONFIG.eventTitle;
+  // Estado de subida por archivo persistente en localStorage y vivo aunque se cierre el modal
+  const handleFileUploaded = useCallback(
+    (uploadedItem: MediaItem) => {
+      gallery.prependUploadedItems([uploadedItem]);
+    },
+    [gallery]
+  );
+
+  const uploader = useUploader(limits, handleFileUploaded);
+
+  const openUploadDrawer = useCallback(() => {
+    setUploadOpen((alreadyOpen) => {
+      if (!alreadyOpen && window.history.state?.galleryModal !== 'upload') {
+        window.history.pushState(
+          { galleryModal: 'upload' },
+          '',
+          window.location.pathname + window.location.search
+        );
+      }
+      return true;
+    });
   }, []);
 
-  // Consultar estado y límites del backend al iniciar
-  useEffect(() => {
-    let active = true;
-    fetchHealth()
-      .then((health) => {
-        if (!active) return;
-        setPublicGalleryEnabled(APP_CONFIG.enablePublicGallery && health.publicGallery);
-        setRequireEventCode(health.requireEventCode || APP_CONFIG.requireEventCode);
-        if (health.limits) {
-          setLimits({
-            maxImageMb: health.limits.maxImageMb || APP_CONFIG.maxImageMb,
-            maxVideoMb: health.limits.maxVideoMb || APP_CONFIG.maxVideoMb,
-          });
-        }
-      })
-      .catch(() => {
-        // Si falla el health check, se mantienen los valores locales y la galería mostrará el aviso
-      });
-
-    return () => {
-      active = false;
-    };
+  const closeUploadDrawer = useCallback(() => {
+    setUploadOpen(false);
+    if (window.history.state?.galleryModal === 'upload') {
+      window.history.back();
+    }
   }, []);
 
-  // Sincronizar navegación del navegador (Atrás / Adelante)
+  const closeLightbox = useCallback(() => {
+    setLightboxIndex(null);
+    if (window.history.state?.galleryModal === 'lightbox') {
+      window.history.back();
+    }
+  }, []);
+
+  // Sincronizar navegación del navegador (Atrás / Adelante en celular y PC)
   useEffect(() => {
     const handlePopState = () => {
+      const modalState = window.history.state?.galleryModal;
+      if (modalState !== 'lightbox') {
+        setLightboxIndex(null);
+      }
+      if (modalState !== 'upload') {
+        setUploadOpen(false);
+      }
       setIsAdminView(isAdminRoute());
     };
     window.addEventListener('popstate', handlePopState);
@@ -90,6 +102,8 @@ export function App() {
 
   const navigateTo = useCallback((target: 'home' | 'admin') => {
     const nextPath = target === 'admin' ? '/admin' : '/';
+    setLightboxIndex(null);
+    setUploadOpen(false);
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
@@ -118,16 +132,27 @@ export function App() {
   const handleSelectMedia = (selected: MediaItem) => {
     const idx = gallery.items.findIndex((i) => i.driveFileId === selected.driveFileId);
     if (idx >= 0) {
+      if (window.history.state?.galleryModal !== 'lightbox') {
+        window.history.pushState(
+          { galleryModal: 'lightbox' },
+          '',
+          window.location.pathname + window.location.search
+        );
+      }
       setLightboxIndex(idx);
     }
   };
 
+  const hasUnfinishedUploads =
+    uploader.summary.remainingCount > 0 || uploader.summary.failed > 0;
+
   return (
-    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+    <div className="flex min-h-screen flex-col bg-event-canvas font-event-body text-event-main">
       <Header
+        eventConfig={eventConfig}
         totalItems={gallery.total}
-        isPublicGalleryEnabled={publicGalleryEnabled}
-        onOpenUpload={() => setUploadOpen(true)}
+        isPublicGalleryEnabled={eventConfig.publicGallery}
+        onOpenUpload={openUploadDrawer}
         onNavigateAdmin={() => navigateTo('admin')}
         isAdminView={isAdminView}
         onNavigateHome={() => navigateTo('home')}
@@ -138,6 +163,10 @@ export function App() {
           adminCode ? (
             <AdminPanel
               adminCode={adminCode}
+              eventConfig={eventConfig}
+              limits={limits}
+              savingConfig={savingConfig}
+              onSaveEventConfig={(payload) => updateEventConfig(adminCode, payload)}
               onLogout={handleAdminLogout}
               onMediaChanged={() => {
                 void gallery.refresh();
@@ -148,41 +177,76 @@ export function App() {
           )
         ) : (
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            {/* Hero editorial minimalista */}
+            {/* Barra discreta si el usuario cerró el modal pero quedan subidas activas o pausadas */}
+            {hasUnfinishedUploads && !uploadOpen && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-event bg-event-surface px-4 py-3 shadow-sm">
+                <div className="flex items-center gap-2.5 text-xs">
+                  {uploader.isUploading ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-event-accent" />
+                  ) : (
+                    <CloudUpload className="h-4 w-4 text-event-accent" />
+                  )}
+                  <span className="font-medium text-event-main">
+                    {uploader.isUploading
+                      ? `Subiendo archivos (${uploader.summary.overallProgress}%)`
+                      : `${uploader.summary.remainingCount + uploader.summary.failed} ${
+                          uploader.summary.remainingCount + uploader.summary.failed === 1
+                            ? 'archivo pendiente'
+                            : 'archivos pendientes'
+                        } por reanudar`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={openUploadDrawer}
+                  className="btn-event-primary rounded-full px-3.5 py-1.5 text-xs font-medium transition"
+                >
+                  {uploader.isUploading ? 'Ver progreso' : 'Reanudar subida'}
+                </button>
+              </div>
+            )}
+
+            {/* Hero editorial minimalista dinámico */}
             <section className="mx-auto max-w-2xl py-12 text-center sm:py-16">
-              {APP_CONFIG.eventDate && (
-                <p className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-ink-muted">
+              {(eventConfig.clubName || eventConfig.eventDate) && (
+                <p className="inline-flex items-center gap-1.5 rounded-full border border-event bg-event-surface px-3.5 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-event-accent">
                   <Sparkles className="h-3 w-3" />
-                  {APP_CONFIG.eventDate}
+                  {[eventConfig.clubName, eventConfig.eventDate].filter(Boolean).join(' • ')}
                 </p>
               )}
 
-              <h1 className="mt-4 font-serif text-4xl font-medium tracking-tight text-ink sm:text-6xl">
-                {APP_CONFIG.eventTitle}
+              <h1 className="mt-4 font-event-display text-4xl font-medium tracking-tight text-event-main sm:text-6xl">
+                {eventConfig.eventTitle}
               </h1>
 
-              <p className="mx-auto mt-3.5 max-w-lg text-sm leading-relaxed text-ink-muted sm:text-base">
-                {APP_CONFIG.eventSubtitle}
+              <p className="mx-auto mt-3.5 max-w-lg text-sm leading-relaxed text-event-muted sm:text-base">
+                {eventConfig.eventSubtitle}
               </p>
+
+              {eventConfig.welcomeText && (
+                <p className="mx-auto mt-2.5 max-w-lg text-xs leading-relaxed text-event-subtle sm:text-sm">
+                  {eventConfig.welcomeText}
+                </p>
+              )}
 
               <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <button
                   type="button"
-                  onClick={() => setUploadOpen(true)}
-                  className="inline-flex w-full items-center justify-center gap-2.5 rounded-full bg-ink px-7 py-3.5 text-sm font-medium text-canvas shadow-md shadow-stone-900/10 transition hover:bg-stone-800 active:scale-[0.98] sm:w-auto"
+                  onClick={openUploadDrawer}
+                  className="btn-event-primary inline-flex w-full items-center justify-center gap-2.5 rounded-full px-7 py-3.5 text-sm font-medium shadow-md transition active:scale-[0.98] sm:w-auto"
                 >
                   <CloudUpload className="h-4 w-4" />
-                  Subir fotos y videos
+                  {eventConfig.uploadButtonText}
                 </button>
               </div>
 
-              <p className="mt-4 text-xs text-ink-subtle">
+              <p className="mt-4 text-xs text-event-subtle">
                 Sin crear cuenta ni descargar apps • Calidad 100% original
               </p>
             </section>
 
             {/* Muro público de fotos del evento */}
-            {publicGalleryEnabled ? (
+            {eventConfig.publicGallery ? (
               <GalleryGrid
                 items={gallery.items}
                 total={gallery.total}
@@ -190,20 +254,21 @@ export function App() {
                 loading={gallery.loading}
                 loadingMore={gallery.loadingMore}
                 error={gallery.error}
+                uploadButtonText={eventConfig.uploadButtonText}
                 onRefresh={() => void gallery.refresh()}
                 onLoadMore={() => void gallery.loadMore()}
                 onSelectMedia={handleSelectMedia}
-                onOpenUpload={() => setUploadOpen(true)}
+                onOpenUpload={openUploadDrawer}
               />
             ) : (
-              <section className="mx-auto max-w-md rounded-3xl border border-stone-200/80 bg-white p-8 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-stone-100 text-ink">
+              <section className="mx-auto max-w-md rounded-3xl border border-event bg-event-surface p-8 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-event-subtle text-event-main">
                   <Lock className="h-5 w-5" strokeWidth={1.75} />
                 </div>
-                <h2 className="mt-4 font-serif text-2xl font-medium text-ink">
+                <h2 className="mt-4 font-event-display text-2xl font-medium text-event-main">
                   Álbum privado de recepción
                 </h2>
-                <p className="mt-2 text-sm text-ink-muted">
+                <p className="mt-2 text-sm text-event-muted">
                   El organizador ha configurado este enlace solo para recibir fotos y videos. Tus
                   archivos llegan directamente a su álbum privado.
                 </p>
@@ -219,24 +284,21 @@ export function App() {
       {!isAdminView && !uploadOpen && lightboxIndex === null && (
         <button
           type="button"
-          onClick={() => setUploadOpen(true)}
-          aria-label="Subir fotos y videos"
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-3.5 text-sm font-medium text-canvas shadow-xl shadow-stone-900/20 transition hover:bg-stone-800 active:scale-95 sm:hidden"
+          onClick={openUploadDrawer}
+          aria-label={eventConfig.uploadButtonText}
+          className="btn-event-primary fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 rounded-full px-5 py-3.5 text-sm font-medium shadow-xl transition active:scale-95 sm:hidden"
         >
           <Camera className="h-4 w-4" />
-          Subir
+          {uploader.isUploading ? `${uploader.summary.overallProgress}%` : 'Subir'}
         </button>
       )}
 
       {/* Modal de subida colaborativa */}
       <UploadDrawer
         open={uploadOpen}
-        onClose={() => setUploadOpen(false)}
-        onUploaded={(newItems) => {
-          gallery.prependUploadedItems(newItems);
-        }}
-        requireEventCode={requireEventCode}
-        isPublicGalleryEnabled={publicGalleryEnabled}
+        onClose={closeUploadDrawer}
+        uploader={uploader}
+        eventConfig={eventConfig}
         limits={limits}
       />
 
@@ -245,7 +307,7 @@ export function App() {
         <Lightbox
           items={gallery.items}
           currentIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
+          onClose={closeLightbox}
           onChangeIndex={setLightboxIndex}
         />
       )}

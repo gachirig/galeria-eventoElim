@@ -1,4 +1,5 @@
 export type MediaType = 'image' | 'video';
+export type MediaOrientation = 'landscape' | 'portrait' | 'square';
 
 export interface MediaItem {
   id: string;
@@ -15,6 +16,9 @@ export interface MediaItem {
   previewUrl: string;
   downloadUrl: string;
   webViewLink: string;
+  width?: number;
+  height?: number;
+  orientation?: MediaOrientation;
 }
 
 export interface GalleryListResponse {
@@ -67,24 +71,39 @@ export interface HealthResponse {
   };
 }
 
-export type UploadItemStatus = 'pending' | 'uploading' | 'processing' | 'done' | 'error';
+export type UploadItemStatus = 'pending' | 'uploading' | 'paused' | 'failed' | 'success';
 
-export interface UploadQueueItem {
+export interface UploadTask {
   localId: string;
-  file: File;
+  /** Huella única (nombre + tamaño + lastModified) para reconectar archivos tras recargar */
+  fingerprint: string;
+  file: File | null;
   fileName: string;
   mimeType: string;
   mediaType: MediaType;
   size: number;
-  previewUrl: string;
+  lastModified: number;
+  /** Session URI de Google Drive válida por 7 días para reanudación */
+  sessionUri: string | null;
   status: UploadItemStatus;
   progress: number; // 0 a 100
-  errorMessage?: string;
+  uploadedBytes: number;
+  error?: string;
+  /** Verdadero si el archivo falló validación permanente (tipo o tamaño excedido) */
+  isValidationError?: boolean;
+  /** Verdadero cuando se restauró desde localStorage tras recarga y requiere re-seleccionar el File */
+  needsFileReattach?: boolean;
   uploadedItem?: MediaItem;
+  updatedAt: number;
 }
+
+/** Compatibilidad de tipo con referencias anteriores */
+export type UploadQueueItem = UploadTask;
 
 export interface UploadMetadata {
   guestName: string;
   description: string;
   eventCode?: string;
+  width?: number;
+  height?: number;
 }

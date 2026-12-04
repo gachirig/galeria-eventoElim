@@ -22,18 +22,60 @@ interface LightboxProps {
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
 
+function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia('(max-width: 767px), (pointer: coarse)').matches;
+}
+
 export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: LightboxProps) {
   const item = items[currentIndex];
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDraggingPan, setIsDraggingPan] = useState(false);
   const [imageFallback, setImageFallback] = useState(false);
+  const [isMobile] = useState<boolean>(() => detectMobileDevice());
+  const [videoPlayerMode, setVideoPlayerMode] = useState<'native' | 'drive'>(() =>
+    detectMobileDevice() ? 'native' : 'drive'
+  );
+  const [nativeSrcStep, setNativeSrcStep] = useState<0 | 1>(0);
+  const [videoAspectRatio, setVideoAspectRatio] = useState<number>(() =>
+    item?.width && item?.height ? item.width / item.height : 16 / 9
+  );
 
   const dragStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex < items.length - 1;
+
+  // Al cambiar de archivo, reiniciar el modo de reproducción óptimo (nativo en móvil, Drive en PC)
+  useEffect(() => {
+    if (!item || item.mediaType !== 'video') return;
+    setVideoPlayerMode(isMobile ? 'native' : 'drive');
+    setNativeSrcStep(0);
+
+    if (item.width && item.height && item.width > 0 && item.height > 0) {
+      setVideoAspectRatio(item.width / item.height);
+      return;
+    }
+
+    setVideoAspectRatio(16 / 9);
+    if (!item.thumbnailUrl || item.thumbnailUrl.startsWith('blob:')) return;
+
+    let active = true;
+    const probe = new Image();
+    probe.referrerPolicy = 'no-referrer';
+    probe.onload = () => {
+      if (!active) return;
+      if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        setVideoAspectRatio(probe.naturalWidth / probe.naturalHeight);
+      }
+    };
+    probe.src = item.thumbnailUrl;
+    return () => {
+      active = false;
+    };
+  }, [isMobile, item]);
 
   const resetZoom = useCallback(() => {
     setZoom(1);
@@ -173,15 +215,19 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
     else handleZoomOut();
   };
 
+  const isVideo = item.mediaType === 'video';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-stone-950/95 text-white backdrop-blur-md"
+      className={`fixed inset-0 z-50 flex flex-col text-white ${
+        isVideo ? 'bg-black' : 'bg-stone-950/95 backdrop-blur-md'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Visor de galería"
     >
       {/* Barra superior */}
-      <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div className="flex shrink-0 items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-3 text-xs text-white/75">
           <span className="rounded-full bg-white/10 px-2.5 py-1 font-medium text-white">
             {currentIndex + 1} / {items.length}
@@ -190,7 +236,7 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
-          {item.mediaType === 'image' && (
+          {!isVideo && (
             <>
               <button
                 type="button"
@@ -245,7 +291,7 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
               rel="noopener noreferrer"
               title="Abrir en Google Drive"
               aria-label="Abrir en Google Drive"
-              className="hidden h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 sm:flex"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
             >
               <ExternalLink className="h-4 w-4" />
             </a>
@@ -265,10 +311,12 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
 
       {/* Área principal del medio */}
       <div
-        className="relative flex flex-1 items-center justify-center overflow-hidden px-2 py-2 sm:px-14"
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        onWheel={handleWheel}
+        className={`relative flex min-h-0 flex-1 items-center justify-center px-2 py-2 sm:px-14 ${
+          isVideo ? '' : 'overflow-hidden'
+        }`}
+        onTouchStart={!isVideo ? handleTouchStart : undefined}
+        onTouchEnd={!isVideo ? handleTouchEnd : undefined}
+        onWheel={!isVideo ? handleWheel : undefined}
       >
         {/* Flecha anterior */}
         {hasPrev && (
@@ -276,31 +324,96 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
             type="button"
             onClick={goPrev}
             aria-label="Anterior"
-            className="absolute left-3 top-1/2 z-20 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/25 sm:flex"
+            className="absolute left-3 top-1/2 z-20 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/25 sm:flex"
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
         )}
 
         {/* Contenido: Imagen con zoom o Video */}
-        {item.mediaType === 'video' ? (
-          <div className="flex h-full w-full max-w-4xl items-center justify-center">
+        {isVideo ? (
+          <div className="flex w-full max-w-4xl flex-col items-center justify-center gap-3">
             {isLocalDemoVideo ? (
               <video
+                key={item.driveFileId}
                 src={item.previewUrl}
                 controls
-                autoPlay
                 playsInline
-                className="max-h-full max-w-full rounded-xl bg-black shadow-2xl"
+                preload="metadata"
+                className="block max-h-[70vh] w-auto max-w-full bg-black"
+              />
+            ) : videoPlayerMode === 'native' ? (
+              <video
+                key={`${item.driveFileId}-native-${nativeSrcStep}`}
+                src={
+                  nativeSrcStep === 0
+                    ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(
+                        item.driveFileId
+                      )}&export=download&confirm=t`
+                    : `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
+                        item.driveFileId
+                      )}`
+                }
+                poster={item.thumbnailUrl}
+                controls
+                playsInline
+                preload="metadata"
+                onError={() => {
+                  if (nativeSrcStep === 0) {
+                    setNativeSrcStep(1);
+                  } else {
+                    setVideoPlayerMode('drive');
+                  }
+                }}
+                className="block max-h-[68dvh] w-auto max-w-full bg-black"
               />
             ) : (
-              <iframe
-                src={item.previewUrl}
-                title={item.fileName}
-                allow="autoplay; fullscreen"
-                allowFullScreen
-                className="aspect-video w-full max-h-[76vh] rounded-xl border-0 bg-black shadow-2xl"
-              />
+              <div
+                className="mx-auto max-w-4xl bg-black"
+                style={{
+                  aspectRatio: String(videoAspectRatio),
+                  width: `min(100%, calc(68vh * ${videoAspectRatio}))`,
+                }}
+              >
+                <iframe
+                  key={item.driveFileId}
+                  src={item.previewUrl}
+                  title={item.fileName}
+                  allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                  allowFullScreen
+                  referrerPolicy="no-referrer-when-downgrade"
+                  className="block h-full w-full border-0 bg-black"
+                />
+              </div>
+            )}
+
+            {!isLocalDemoVideo && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNativeSrcStep(0);
+                    setVideoPlayerMode((prev) => (prev === 'native' ? 'drive' : 'native'));
+                  }}
+                  className="rounded-full bg-white/10 px-3.5 py-1.5 text-[11px] font-medium text-white/80 transition hover:bg-white/20"
+                >
+                  {videoPlayerMode === 'native'
+                    ? 'Usar reproductor de Drive'
+                    : 'Usar reproductor nativo'}
+                </button>
+
+                {item.webViewLink && item.webViewLink !== '#' && (
+                  <a
+                    href={item.webViewLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-[11px] font-medium text-white/85 transition hover:bg-white/20"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Abrir en Drive
+                  </a>
+                )}
+              </div>
             )}
           </div>
         ) : (
@@ -335,7 +448,7 @@ export function Lightbox({ items, currentIndex, onClose, onChangeIndex }: Lightb
             type="button"
             onClick={goNext}
             aria-label="Siguiente"
-            className="absolute right-3 top-1/2 z-20 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/25 sm:flex"
+            className="absolute right-3 top-1/2 z-20 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/25 sm:flex"
           >
             <ChevronRight className="h-6 w-6" />
           </button>
