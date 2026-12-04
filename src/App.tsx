@@ -257,6 +257,7 @@ export function App() {
                 loading={gallery.loading}
                 loadingMore={gallery.loadingMore}
                 error={gallery.error}
+                eventTitle={eventConfig.eventTitle}
                 uploadButtonText={eventConfig.uploadButtonText}
                 onRefresh={() => void gallery.refresh()}
                 onLoadMore={() => void gallery.loadMore()}
@@ -308,7 +309,7 @@ export function App() {
       {/* Lightbox profesional */}
       {lightboxIndex !== null && (
         <Lightbox
-          items={gallery.items}
+          items={lightboxItems.length > 0 ? lightboxItems : gallery.items}
           currentIndex={lightboxIndex}
           onClose={closeLightbox}
           onChangeIndex={setLightboxIndex}
