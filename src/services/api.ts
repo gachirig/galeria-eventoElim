@@ -13,6 +13,7 @@ import { resolveMimeType } from '../utils/validation';
 import {
   mockAdminAuth,
   mockAdminDelete,
+  mockAdminFetchThumbnails,
   mockAdminList,
   mockAdminSync,
   mockFetchEventConfig,
@@ -627,4 +628,22 @@ export async function syncAdminDrive(adminCode: string): Promise<AdminSyncRespon
     action: 'adminSync',
     adminCode,
   });
+}
+
+interface AdminThumbnailsResponse extends RawApiResponse {
+  ok: true;
+  thumbnails: Record<string, string>;
+}
+
+export async function fetchAdminThumbnailsBatch(
+  adminCode: string,
+  driveFileIds: string[]
+): Promise<Record<string, string>> {
+  if (APP_CONFIG.isDemoMode) return mockAdminFetchThumbnails(adminCode, driveFileIds);
+  const res = await postToAppsScript<AdminThumbnailsResponse>({
+    action: 'adminFetchThumbnails',
+    adminCode,
+    driveFileIds,
+  });
+  return res.thumbnails || {};
 }

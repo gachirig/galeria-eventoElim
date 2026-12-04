@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  CopyCheck,
   ExternalLink,
   Film,
   FolderKanban,
@@ -21,7 +22,9 @@ import type {
   SaveEventConfigPayload,
 } from '../../types/eventConfig';
 import type { AdminStats as AdminStatsType, MediaItem } from '../../types/media';
+import { findDuplicateGroups } from '../../utils/duplicates';
 import { formatBytes, formatDateTime, getDateInputValue } from '../../utils/format';
+import { AdminDuplicates } from './AdminDuplicates';
 import { AdminEventSettings } from './AdminEventSettings';
 import { AdminStats } from './AdminStats';
 import { QrCodeModal } from './QrCodeModal';
@@ -36,7 +39,7 @@ interface AdminPanelProps {
   onMediaChanged: () => void;
 }
 
-type AdminTab = 'media' | 'settings';
+type AdminTab = 'media' | 'duplicates' | 'settings';
 
 const EMPTY_STATS: AdminStatsType = {
   totalFiles: 0,
@@ -219,6 +222,11 @@ export function AdminPanel({
     }
   };
 
+  const exactDuplicateGroupsCount = useMemo(
+    () => findDuplicateGroups(items).length,
+    [items]
+  );
+
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:space-y-6 sm:px-6 sm:py-8">
       {/* Encabezado y acciones rápidas */}
@@ -234,7 +242,7 @@ export function AdminPanel({
 
         <div
           className={`grid gap-2 sm:flex sm:flex-wrap sm:items-center ${
-            activeTab === 'media' ? 'grid-cols-3' : 'grid-cols-2'
+            activeTab !== 'settings' ? 'grid-cols-3' : 'grid-cols-2'
           }`}
         >
           <button
@@ -246,7 +254,7 @@ export function AdminPanel({
             <span className="truncate">Código QR</span>
           </button>
 
-          {activeTab === 'media' && (
+          {activeTab !== 'settings' && (
             <button
               type="button"
               onClick={handleSyncDrive}
@@ -269,12 +277,12 @@ export function AdminPanel({
         </div>
       </div>
 
-      {/* Navegación por pestañas del panel (simétrica 50/50 en móvil, inline en PC) */}
-      <div className="grid w-full grid-cols-2 gap-1.5 rounded-2xl border border-stone-200/90 bg-white p-1.5 shadow-sm sm:inline-flex sm:w-auto">
+      {/* Navegación por pestañas del panel (3 columnas simétricas en móvil, inline en PC) */}
+      <div className="grid w-full grid-cols-3 gap-1.5 rounded-2xl border border-stone-200/90 bg-white p-1.5 shadow-sm sm:inline-flex sm:w-auto">
         <button
           type="button"
           onClick={() => setActiveTab('media')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium transition sm:px-4 sm:py-2 sm:text-sm ${
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-xs font-medium transition sm:px-4 sm:py-2 sm:text-sm ${
             activeTab === 'media'
               ? 'bg-ink text-white shadow-sm'
               : 'text-ink-muted hover:bg-stone-100 hover:text-ink'
@@ -287,15 +295,39 @@ export function AdminPanel({
 
         <button
           type="button"
+          onClick={() => setActiveTab('duplicates')}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-xs font-medium transition sm:px-4 sm:py-2 sm:text-sm ${
+            activeTab === 'duplicates'
+              ? 'bg-ink text-white shadow-sm'
+              : 'text-ink-muted hover:bg-stone-100 hover:text-ink'
+          }`}
+        >
+          <CopyCheck className="h-4 w-4 shrink-0" />
+          <span className="truncate">Duplicados</span>
+          {exactDuplicateGroupsCount > 0 && (
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                activeTab === 'duplicates'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-amber-100 text-amber-900'
+              }`}
+            >
+              {exactDuplicateGroupsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('settings')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium transition sm:px-4 sm:py-2 sm:text-sm ${
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-xs font-medium transition sm:px-4 sm:py-2 sm:text-sm ${
             activeTab === 'settings'
               ? 'bg-ink text-white shadow-sm'
               : 'text-ink-muted hover:bg-stone-100 hover:text-ink'
           }`}
         >
           <Palette className="h-4 w-4 shrink-0" />
-          <span className="truncate sm:hidden">Personalizar</span>
+          <span className="truncate sm:hidden">Ajustes</span>
           <span className="hidden sm:inline">Personalización del evento</span>
         </button>
       </div>
@@ -307,6 +339,35 @@ export function AdminPanel({
           saving={savingConfig}
           onSave={onSaveEventConfig}
         />
+      ) : activeTab === 'duplicates' ? (
+        <>
+          {error && (
+            <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="flex-1">{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="Cerrar aviso">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="flex-1">{notice}</span>
+              <button type="button" onClick={() => setNotice(null)} aria-label="Cerrar aviso">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          <AdminDuplicates
+            adminCode={adminCode}
+            items={items}
+            deleting={deletingIds.size > 0}
+            onDeleteFiles={handleDeleteFiles}
+          />
+        </>
       ) : (
         <>
           {/* Tarjetas de estadísticas */}

@@ -303,3 +303,18 @@ export async function mockAdminSync(adminCode: string): Promise<AdminSyncRespons
     stats: computeDemoStats(demoStore),
   };
 }
+
+export async function mockAdminFetchThumbnails(
+  adminCode: string,
+  driveFileIds: string[]
+): Promise<Record<string, string>> {
+  await mockAdminAuth(adminCode);
+  const map: Record<string, string> = {};
+  const idSet = new Set(driveFileIds);
+  for (const item of demoStore) {
+    if (idSet.has(item.driveFileId) && item.thumbnailUrl) {
+      map[item.driveFileId] = item.thumbnailUrl;
+    }
+  }
+  return map;
+}

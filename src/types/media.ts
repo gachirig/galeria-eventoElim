@@ -19,6 +19,7 @@ export interface MediaItem {
   width?: number;
   height?: number;
   orientation?: MediaOrientation;
+  md5Checksum?: string;
 }
 
 export interface GalleryListResponse {

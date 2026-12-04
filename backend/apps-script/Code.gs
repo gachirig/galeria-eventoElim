@@ -7,22 +7,29 @@
  * invitados suban fotos y videos en calidad original directamente a tu
  * Google Drive personal (Google One 5TB) sin iniciar sesión en Google.
  *
- * Arquitectura de subida:
- * 1. Principal (Resumable Upload Drive API v3): Apps Script genera una URL
- *    de sesión efímera para un solo archivo. El navegador sube el binario
- *    directamente a Google Drive (progreso real 0-100%, soporta videos grandes
- *    sin recompresión y sin exponer tokens OAuth).
+ * Arquitectura:
+ * 1. Subida principal (Resumable Upload Drive API v3): Apps Script genera una
+ *    URL de sesión efímera (válida 7 días) para un solo archivo. El navegador
+ *    sube el binario directo a Google Drive con progreso real 0-100%, soporte
+ *    de pausa/reanudación byte a byte (Content-Range + File.slice) y calidad
+ *    100% original sin exponer tokens OAuth.
  * 2. Respaldo automático (Direct Base64 <= 15 MB): Si una red corporativa
  *    bloquea el PUT directo a Drive, Apps Script recibe el archivo y lo guarda.
- * 3. Metadatos: Se guardan en un Google Sheet privado en tu propio Drive
- *    (sin bases de datos externas ni costos).
+ * 3. Almacenamiento de metadatos y configuración (Google Sheet privado en Drive):
+ *    - Pestaña "MediaMetadata": metadatos de archivos, dimensiones y md5Checksum.
+ *    - Pestaña "EventConfig": identidad, logo, tema, colores, tipografía y textos.
+ * 4. Endpoints disponibles:
+ *    - GET : health, list, getEventConfig
+ *    - POST: initUpload, completeUpload, uploadDirect, getEventConfig,
+ *            saveEventConfig, adminAuth, adminList, adminDelete, adminSync,
+ *            adminFetchThumbnails
  *
  * CONFIGURACIÓN EN PROPIEDADES DEL SCRIPT (Configuración del proyecto -> Propiedades):
  * - DRIVE_FOLDER_ID       (OBLIGATORIO): ID de la carpeta en tu Google Drive.
  * - ADMIN_CODE            (OBLIGATORIO): Código secreto para el panel /admin.
  * - METADATA_SHEET_ID     (OPCIONAL): Se crea automáticamente si se omite.
- * - UPLOAD_ACCESS_CODE    (OPCIONAL): Código de evento para permitir subidas.
- * - PUBLIC_GALLERY        (OPCIONAL): "true" (defecto) o "false".
+ * - UPLOAD_ACCESS_CODE    (OPCIONAL): Código de evento para invitados (editable en /admin).
+ * - PUBLIC_GALLERY        (OPCIONAL): "true" (defecto) o "false" (editable en /admin).
  * - MAKE_FILES_PUBLIC_VIEW(OPCIONAL): "true" (defecto) para mostrar en galería sin login.
  * - MAX_IMAGE_MB          (OPCIONAL): "30" por defecto.
  * - MAX_VIDEO_MB          (OPCIONAL): "300" por defecto.
@@ -47,6 +54,7 @@ const SHEET_HEADERS = [
   'webViewLink',
   'width',
   'height',
+  'md5Checksum',
 ];
 
 const ALLOWED_MIME_PREFIXES = ['image/', 'video/'];
@@ -183,6 +191,8 @@ function doPost(e) {
         return jsonResponse_(handleAdminDelete_(payload));
       case 'adminSync':
         return jsonResponse_(handleAdminSync_(payload));
+      case 'adminFetchThumbnails':
+        return jsonResponse_(handleAdminFetchThumbnails_(payload));
       default:
         return jsonResponse_({
           ok: false,
@@ -287,7 +297,7 @@ function handleCompleteUpload_(payload) {
   const driveFile = driveApiRequest_(
     'https://www.googleapis.com/drive/v3/files/' +
       encodeURIComponent(driveFileId) +
-      '?fields=id,name,mimeType,size,parents,createdTime,webViewLink,trashed,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height)',
+      '?fields=id,name,mimeType,size,parents,createdTime,webViewLink,trashed,md5Checksum,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height)',
     'get'
   );
 
@@ -343,6 +353,7 @@ function handleCompleteUpload_(payload) {
     webViewLink: driveFile.webViewLink || 'https://drive.google.com/file/d/' + driveFile.id + '/view',
     width: dims.width,
     height: dims.height,
+    md5Checksum: String(driveFile.md5Checksum || ''),
   });
 
   appendMetadataRow_(cfg, item);
@@ -593,6 +604,7 @@ function handleAdminSync_(payload) {
         file.webViewLink || 'https://drive.google.com/file/d/' + file.id + '/view',
         dims.width || '',
         dims.height || '',
+        String(file.md5Checksum || ''),
       ]);
     });
 
@@ -600,6 +612,37 @@ function handleAdminSync_(payload) {
       const startRow = sheet.getLastRow() + 1;
       const range = sheet.getRange(startRow, 1, rowsToAdd.length, SHEET_HEADERS.length);
       range.setValues(rowsToAdd);
+    }
+
+    // 3. Rellenar width/height/md5Checksum faltantes en filas existentes para detección exacta
+    const currentLastRow = sheet.getLastRow();
+    if (currentLastRow > 1) {
+      const existingRows = sheet
+        .getRange(2, 1, currentLastRow - 1, SHEET_HEADERS.length)
+        .getValues();
+      let dirty = false;
+      for (let idx = 0; idx < existingRows.length; idx++) {
+        const dId = String(existingRows[idx][1] || '').trim();
+        const driveInfo = driveMap[dId];
+        if (!driveInfo) continue;
+
+        const hasDims = Number(existingRows[idx][10] || 0) > 0 && Number(existingRows[idx][11] || 0) > 0;
+        if (!hasDims) {
+          const d = extractMediaDimensions_(driveInfo, 0, 0);
+          if (d.width && d.height) {
+            existingRows[idx][10] = d.width;
+            existingRows[idx][11] = d.height;
+            dirty = true;
+          }
+        }
+        if (!existingRows[idx][12] && driveInfo.md5Checksum) {
+          existingRows[idx][12] = String(driveInfo.md5Checksum);
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        sheet.getRange(2, 1, existingRows.length, SHEET_HEADERS.length).setValues(existingRows);
+      }
     }
 
     const allItems = readAllMediaItems_(cfg);
@@ -613,6 +656,65 @@ function handleAdminSync_(payload) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Descarga miniaturas ultra-ligeras (64px, ~1.5 KB) en lote desde Drive para
+ * que el panel de administración calcule huellas visuales (dHash) sin errores CORS.
+ */
+function handleAdminFetchThumbnails_(payload) {
+  const cfg = getConfig_();
+  assertAdminCode_(cfg, payload.adminCode);
+
+  const rawIds = Array.isArray(payload.driveFileIds) ? payload.driveFileIds : [];
+  const ids = rawIds
+    .map(function (id) {
+      return String(id || '').trim();
+    })
+    .filter(function (id) {
+      return /^[a-zA-Z0-9_-]{10,120}$/.test(id);
+    })
+    .slice(0, 15);
+
+  if (ids.length === 0) {
+    return { ok: true, thumbnails: {} };
+  }
+
+  const token = ScriptApp.getOAuthToken();
+  const requests = ids.map(function (id) {
+    return {
+      url: 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w64',
+      method: 'get',
+      headers: {
+        Authorization: 'Bearer ' + token,
+      },
+      muteHttpExceptions: true,
+    };
+  });
+
+  const responses = UrlFetchApp.fetchAll(requests);
+  const thumbnails = {};
+
+  for (let i = 0; i < responses.length; i++) {
+    try {
+      const res = responses[i];
+      if (res.getResponseCode() >= 200 && res.getResponseCode() < 300) {
+        const blob = res.getBlob();
+        const contentType = String(blob.getContentType() || 'image/jpeg');
+        if (contentType.indexOf('image/') === 0) {
+          const b64 = Utilities.base64Encode(blob.getBytes());
+          thumbnails[ids[i]] = 'data:' + contentType + ';base64,' + b64;
+        }
+      }
+    } catch (thumbErr) {
+      // Omitir archivos cuya miniatura no esté disponible todavía
+    }
+  }
+
+  return {
+    ok: true,
+    thumbnails: thumbnails,
+  };
 }
 
 /* ============================================================================
@@ -652,7 +754,7 @@ function getOrCreateMetadataSheet_(cfg) {
     sheet.getRange(1, 1, 1, SHEET_HEADERS.length).setValues([SHEET_HEADERS]);
     sheet.setFrozenRows(1);
   } else if (sheet.getLastColumn() < SHEET_HEADERS.length) {
-    // Migración no destructiva: añade columnas width/height a hojas existentes
+    // Migración no destructiva: añade columnas width/height/md5Checksum a hojas existentes
     sheet.getRange(1, 1, 1, SHEET_HEADERS.length).setValues([SHEET_HEADERS]);
   }
 
@@ -678,6 +780,7 @@ function appendMetadataRow_(cfg, item) {
       item.webViewLink,
       item.width || '',
       item.height || '',
+      item.md5Checksum || '',
     ];
     const range = sheet.getRange(nextRow, 1, 1, SHEET_HEADERS.length);
     range.setValues([rowValues]);
@@ -710,6 +813,7 @@ function readAllMediaItems_(cfg) {
     const mediaType = row[4] === 'video' || mimeType.indexOf('video/') === 0 ? 'video' : 'image';
     const width = Number(row[10] || 0) || undefined;
     const height = Number(row[11] || 0) || undefined;
+    const md5Checksum = String(row[12] || '').trim() || undefined;
 
     items.push(
       buildMediaItem_({
@@ -726,6 +830,7 @@ function readAllMediaItems_(cfg) {
           String(row[9] || '') || 'https://drive.google.com/file/d/' + driveFileId + '/view',
         width: width,
         height: height,
+        md5Checksum: md5Checksum,
       })
     );
   }
@@ -768,6 +873,7 @@ function buildMediaItem_(raw) {
     width: width,
     height: height,
     orientation: orientation,
+    md5Checksum: raw.md5Checksum || undefined,
   };
 }
 
@@ -905,7 +1011,7 @@ function listAllDriveFolderFiles_(folderId) {
       "' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'";
     let url =
       'https://www.googleapis.com/drive/v3/files?pageSize=200' +
-      '&fields=nextPageToken,files(id,name,mimeType,size,createdTime,webViewLink,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height))' +
+      '&fields=nextPageToken,files(id,name,mimeType,size,createdTime,webViewLink,md5Checksum,imageMediaMetadata(width,height,rotation),videoMediaMetadata(width,height))' +
       '&q=' +
       encodeURIComponent(query);
 
